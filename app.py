@@ -243,7 +243,8 @@ def fetch_ai_response(
     prompt,
     model="gpt-5.6-luna",
     max_tokens=1000,
-    system_prompt=None
+    system_prompt=None,
+    temperature=None
 ):
 
     if not api_key:
@@ -268,11 +269,18 @@ def fetch_ai_response(
 
         full_input = prompt
 
-    response = client.responses.create(
-        model=model,
-        input=full_input,
-        max_output_tokens=max_tokens
-    )
+    request_args = {
+        "model": model,
+        "input": full_input,
+        "max_output_tokens": max_tokens
+    }
+
+    # Temperature is optional so other pages keep their existing behavior.
+    # The Fine-Tuning activity supplies it explicitly for the classroom experiment.
+    if temperature is not None:
+        request_args["temperature"] = temperature
+
+    response = client.responses.create(**request_args)
 
     if not response.output_text:
         raise ValueError(
@@ -1039,14 +1047,34 @@ the model's response.
             )
 
     st.subheader(
-        "Step 2: Adjust Response Length"
+        "Step 2: Adjust Generation Settings"
+    )
+
+    temperature = st.slider(
+        "Temperature",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.5,
+        step=0.1,
+        key="finetune_temperature",
+        help=(
+            "Lower values make responses more focused and consistent; "
+            "higher values allow more variation."
+        )
     )
 
     max_tokens = st.slider(
-        "Maximum Response Length",
-        50,
-        1000,
-        300
+        "Maximum Response Length (tokens)",
+        min_value=50,
+        max_value=100,
+        value=50,
+        step=10,
+        key="finetune_max_tokens"
+    )
+
+    st.caption(
+        "For the assignment, compare Temperature 0.5 / 50 tokens "
+        "with Temperature 1.0 / 100 tokens."
     )
 
     st.subheader(
@@ -1112,7 +1140,8 @@ the model's response.
                     api_key=api_key,
                     prompt=prompt,
                     model="gpt-5.6-luna",
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    temperature=temperature
                 )
 
                 st.success(
