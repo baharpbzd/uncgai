@@ -1139,7 +1139,7 @@ the model's response.
                 response = fetch_ai_response(
                     api_key=api_key,
                     prompt=prompt,
-                    model="gpt-5.6-luna",
+                    model="gpt-4.1-mini",
                     max_tokens=max_tokens,
                     temperature=temperature
                 )
