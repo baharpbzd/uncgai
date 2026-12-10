@@ -43,7 +43,11 @@ if "messages" not in st.session_state:
 # =========================================================
 # SHARED CONFIGURATION
 st.markdown("""<style>
-.block-container {max-width: 1100px; padding-top: 2rem;}
+.block-container {
+    max-width: 1100px;
+    padding-top: 5rem;
+    padding-bottom: 3rem;
+}
 [data-testid="stSidebar"] {border-right: 1px solid #d9e0e8;}
 </style>""", unsafe_allow_html=True)
 
