@@ -9,6 +9,7 @@ import random
 import hmac
 import hashlib
 from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 import matplotlib.pyplot as plt
 import PyPDF2
@@ -432,6 +433,7 @@ def ethics_in_ai_page():
 # =========================================================
 
 def self_supervised_learning_page():
+    student_name = st.text_input("Your full name", key="ssl_student")
 
     st.title(
         "Introduction to Self-Supervised Learning"
@@ -576,6 +578,8 @@ missing area.
                     flags=cv2.INPAINT_TELEA
                 )
 
+                if student_name.strip():
+                    save_interaction(student_name.strip(), f"Image: {uploaded_file.name}; mask: {mask_size}%", "Classical OpenCV reconstruction completed. Screenshot recommended for visual evidence.")
                 st.image(
                     Image.fromarray(
                         inpainted_image
@@ -611,6 +615,7 @@ missing area.
 # =========================================================
 
 def supervised_unsupervised_page():
+    student_name = st.text_input("Your full name", key="ml_student")
 
     st.title(
         "Supervised and Unsupervised Learning"
@@ -794,9 +799,12 @@ machine learning using simple business examples.
 """
     )
 
-    st.text_area(
-        "Your Reflections:"
-    )
+    reflection = st.text_area("Your Reflections:")
+    if st.button("Record this experiment", key="ml_record"):
+        if student_name.strip():
+            save_interaction(student_name.strip(), f"Income: {income}; credit score: {credit_score}; selected cluster: {selected_cluster}", f"Loan status: {approval}; cluster size: {int((product_data['Cluster'] == selected_cluster).sum())}\nReflection: {reflection}")
+        else:
+            st.warning("Enter your full name first.")
 
 
 # =========================================================
@@ -1049,7 +1057,7 @@ the model's response.
 
                 save_interaction(
                     student_name,
-                    test_review,
+                    f"Temperature: {temperature}; max tokens: {max_tokens}\n{prompt}",
                     response
                 )
 
@@ -1112,6 +1120,7 @@ def custom_gpt_page():
         "Build Your Own AI Assistant"
     )
 
+    student_name = st.text_input("Your full name", key="custom_student")
     gpt_name = st.text_input(
         "Give your GPT a name:",
         "CyberTutor"
@@ -1236,6 +1245,8 @@ def custom_gpt_page():
                 "Instructor API access is not configured."
             )
 
+        elif not student_name.strip():
+            st.error("Enter your full name before sending.")
         elif not user_input.strip():
 
             st.error(
@@ -1268,6 +1279,7 @@ def custom_gpt_page():
                     }
                 )
 
+                save_interaction(student_name.strip(), f"Assistant: {gpt_name}\nModel: {model}\nPersona: {persona}\nPrompt: {user_input}", response)
                 st.rerun()
 
             except Exception as e:
@@ -1279,47 +1291,176 @@ def custom_gpt_page():
 # NAVIGATION
 # =========================================================
 
+def welcome_page():
+    st.title("Welcome to ISM 312 — AI Readiness Check")
+    st.info("Required activity · Submit evidence in Canvas · No personal API key required")
+    st.write("Complete one AI interaction, then submit an Excel report or screenshot to Canvas.")
+    with st.form("welcome_form"):
+        name = st.text_input("Step 1 · Your full name", max_chars=120)
+        prompt = st.text_area("Step 2 · Ask AI a question about business or learning", value="How can generative AI help businesses make better decisions?", max_chars=1000)
+        submit = st.form_submit_button("Generate AI response", type="primary")
+    if submit:
+        if not name.strip() or not prompt.strip():
+            st.warning("Enter your name and a question.")
+        else:
+            try:
+                response = fetch_ai_response(instructor_key(), prompt, max_tokens=350, system_prompt="You are a friendly introductory AI learning assistant. Answer concisely and explain one limitation where relevant.")
+                save_interaction(name.strip(), prompt.strip(), response)
+            except Exception as e:
+                display_api_error(e)
+    records = [r for r in st.session_state.interactions if r['Module'] == st.session_state.nav]
+    if records:
+        r = records[-1]
+        with st.container(border=True):
+            st.success("Successful AI interaction — ready to submit")
+            st.write("Student:", r['Student Name'])
+            st.write("Timestamp:", r['Timestamp'])
+            st.write("Your prompt:", r['Prompt'])
+            st.markdown("**AI response**")
+            st.markdown(r['AI Response'])
+        st.subheader("Step 3 · Submit your evidence")
+        st.write("Download the Excel report OR take a screenshot of the successful interaction above. Upload either to the Welcome assignment in Canvas.")
+        st.download_button("Download Excel interaction report", generate_excel(), "welcome_interactions.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def token_playground():
+    st.title("How LLMs Work — Tokenization Playground")
+    st.write("Models process text as tokens, not necessarily whole words. Explore a simplified illustration of text segmentation.")
+    import re
+    sample = st.text_area("Try a sentence, punctuation, or another language", "Generative AI is transforming business!", max_chars=2000)
+    pieces = re.findall(r"\w+|[^\w\s]|\s+", sample)
+    st.metric("Illustrative segments (not actual model tokens)", len(pieces))
+    st.code(" | ".join(repr(p) for p in pieces), language=None)
+    st.caption("Real tokenizers use learned vocabularies and may split words differently. This demonstration makes no API calls.")
+    st.write("Try a long technical word, then a sentence with emojis. What changes?")
+
+
+def strategic_playground():
+    st.title("Strategic AI Use — Assess, Plan, Learn")
+    task = st.selectbox("Choose a task", ["Prepare for an exam", "Analyze a business case", "Draft a presentation"])
+    assess = st.text_area("Assess: What do you already know and what is missing?", key="apl_a")
+    plan = st.text_area("Plan: What should AI help with, and what will you do yourself?", key="apl_p")
+    learn = st.text_area("Learn: How will you verify the result and demonstrate your understanding?", key="apl_l")
+    if st.button("Review my plan"):
+        if all(x.strip() for x in (assess,plan,learn)):
+            st.success("All three stages addressed. Check your plan against course AI-use policies.")
+            st.write(task, assess, plan, learn)
+        else: st.warning("Complete all three stages first.")
+
+
+def scenario_lab(title, scenario, options, feedback):
+    st.title(title)
+    st.write(scenario)
+    choice = st.radio("What would you do?", options, index=None)
+    if st.button("Explore the consequences"):
+        if choice is None: st.warning("Select an option first.")
+        else: st.info(feedback[options.index(choice)])
+
+
+def ethics_lab():
+    ethics_in_ai_page()
+    scenario_lab("Academic integrity challenge", "A classmate asks AI to write an entire graded reflection.", ["Submit unchanged", "Use AI for brainstorming if permitted, then write independently", "Assume all AI use is prohibited"], ["This may violate course rules and misrepresent learning.", "Check the assignment policy, verify claims and disclose assistance as required.", "Policies vary by assignment; check the actual rules."])
+
+
+def ceo_lab():
+    st.title("AI-Powered CEO Simulator")
+    st.write("Allocate a fictional $100,000 AI investment across business priorities.")
+    a=st.slider("Customer service (%)",0,100,40)
+    b=st.slider("Operations (%)",0,100,30)
+    c=st.slider("Employee training and governance (%)",0,100,30)
+    st.metric("Allocated budget", f"${(a+b+c)*1000:,}")
+    if a+b+c != 100: st.warning("Adjust allocations to total 100%.")
+    else:
+        st.success("Budget balanced.")
+        st.bar_chart(pd.DataFrame({"Investment ($)": [a*1000,b*1000,c*1000]},index=["Customer service","Operations","Training and governance"]))
+        st.write("Which benefits would you measure? What risks remain? This is a planning exercise, not a forecast.")
+
+
+def responsible_lab():
+    scenario_lab("Responsible AI Decision Lab", "A hiring model has lower accuracy for one applicant group. Management wants to deploy it immediately.", ["Deploy unchanged", "Pause and investigate disparities", "Remove group labels and assume fairness"], ["Known disparities may harm applicants; investigate before deployment.", "Evaluate data, error rates, job relevance and human oversight before deciding.", "Removing labels does not eliminate proxy variables or disparities."])
+
+
+def governance_lab():
+    scenario_lab("AI Business Strategy and Governance", "A vendor offers an AI assistant that processes customer records. What is your first step?", ["Upload real records immediately", "Pilot with synthetic data and review vendor controls", "Approve based on the vendor demo alone"], ["This risks unauthorized disclosure.", "A controlled pilot and privacy, security and contractual review reduce risk.", "A demo does not establish suitability, security or compliance."])
+
+
+def submission_evidence():
+    st.divider()
+    st.subheader("Submit your evidence to Canvas")
+    st.write("Submit an Excel interaction report OR a screenshot showing your name, activity inputs and results. Follow the assignment instructions in Canvas. Download before closing or refreshing this session.")
+    records = [r for r in st.session_state.interactions if r["Module"] == st.session_state.nav]
+    if records:
+        with st.container(border=True):
+            st.write("Student:", records[-1]["Student Name"])
+            st.write("Latest recorded input:", records[-1]["Prompt"])
+            st.write("Latest recorded result:", records[-1]["AI Response"])
+        st.download_button("Download Excel evidence for Canvas", generate_excel(), "interaction_evidence.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="canvas_evidence_download", on_click="ignore")
+    else:
+        st.caption("Complete an interaction to enable the Excel report. For visual experiments, capture the results on screen.")
+
+
 MODULES = [
-    ("Prompt Engineering", "Analyze warranty claims with AI.", prompt_engineering_assignment_page),
-    ("Ethics in AI", "Explore responsible AI principles.", ethics_in_ai_page),
-    ("Self-Supervised Learning", "Explore masking and reconstruction.", self_supervised_learning_page),
-    ("Supervised and Unsupervised Learning", "Experiment with classification and clustering.", supervised_unsupervised_page),
-    ("Fine-Tuning LLM Models", "Explore few-shot examples and generation settings.", fine_tuning_page),
-    ("Custom GPT Assistant", "Build and test your own AI assistant.", custom_gpt_page),
+    ("Welcome", "AI Readiness Check", "Test access and submit your first AI interaction.", True, welcome_page),
+    ("Week 1", "Self-Supervised Learning", "Explore masking and reconstruction.", True, self_supervised_learning_page),
+    ("Week 2", "How LLMs Work", "Explore text segmentation.", False, token_playground),
+    ("Week 3", "Strategic AI Use", "Practice Assess–Plan–Learn.", False, strategic_playground),
+    ("Week 4", "Supervised and Unsupervised Learning", "Experiment with classification and clustering.", True, supervised_unsupervised_page),
+    ("Week 5", "LLM Fine-Tuning Simulation", "Explore few-shot examples and generation settings.", True, fine_tuning_page),
+    ("Weeks 6 & 7", "Prompt Engineering: Warranty Analysis", "Analyze warranty claims with AI.", True, prompt_engineering_assignment_page),
+    ("Weeks 8 & 9", "Custom GPT Assistant", "Build and test your own AI assistant.", True, custom_gpt_page),
+    ("Weeks 10 & 11", "Ethics and Responsible Use", "Explore academic integrity and ethical AI.", False, ethics_lab),
+    ("Week 12", "AI-Powered CEO Simulator", "Allocate a fictional AI investment.", False, ceo_lab),
+    ("Week 13", "Responsible AI Decision Lab", "Explore fairness and oversight.", False, responsible_lab),
+    ("Week 14", "AI Business Strategy and Governance", "Evaluate a business AI adoption scenario.", False, governance_lab),
 ]
-labels = ["Home"] + [f"{i:02d} · {m[0]}" for i,m in enumerate(MODULES,1)]
+labels = ["Home"] + [f"{m[0]} · {m[1]}" for m in MODULES]
 def go(label):
     st.session_state.nav = label
-if "nav" not in st.session_state:
+if st.session_state.get("nav") not in labels:
     st.session_state.nav = "Home"
-st.sidebar.title("Learning Lab")
-st.sidebar.caption("Select your assignment")
-st.sidebar.radio("Modules", labels, key="nav", label_visibility="collapsed")
+st.sidebar.title("ISM 312 · Learning Lab")
+st.sidebar.caption("Select your Canvas week · * Canvas submission required")
+st.sidebar.radio("Modules", labels, key="nav", label_visibility="collapsed", format_func=lambda x: x + (" *" if x != "Home" and MODULES[labels.index(x)-1][3] else ""))
 st.sidebar.divider()
 st.sidebar.caption(f"AI requests this session: {st.session_state.get('api_calls',0)} / 40")
 page = st.session_state.nav
 if page == "Home":
-    st.markdown("<div style='background:#10243e;color:white;padding:2rem;border-radius:16px'><small style='color:#e8c77a'>UNCG · BRYAN SCHOOL</small><h1 style='color:white'>Generative AI Learning Lab</h1><p>Explore. Experiment. Build.</p></div>", unsafe_allow_html=True)
-    st.subheader("Choose your learning module")
-    st.caption("Open the module listed in your Canvas assignment. No personal API key required.")
-    for start in range(0,6,2):
-        for col, idx in zip(st.columns(2),range(start,start+2)):
+    st.markdown("<div style='background:#10243e;color:white;padding:2rem;border-radius:16px'><small style='color:#e8c77a'>UNCG · BRYAN SCHOOL · ISM 312</small><h1 style='color:white'>Generative AI Learning Lab</h1><p>Explore. Experiment. Build.</p></div>", unsafe_allow_html=True)
+    st.subheader("Start here")
+    st.write("New to the lab? Complete the Welcome activity first. Then select the week listed in Canvas.")
+    st.button("Start Welcome activity →", on_click=go, args=(labels[1],), type="primary")
+    st.info("All required activities are submitted and graded in Canvas. Download your interaction report or capture a screenshot before leaving the lab.")
+    st.subheader("Your semester roadmap")
+    for start in range(0,len(MODULES),2):
+        for col, idx in zip(st.columns(2),range(start,min(start+2,len(MODULES)))):
             with col:
                 with st.container(border=True):
-                    st.caption(f"MODULE {idx+1:02d}")
-                    st.subheader(MODULES[idx][0])
-                    st.write(MODULES[idx][1])
-                    st.button("Open module →", key=f"open{idx}", on_click=go,args=(labels[idx+1],),width="stretch",type="primary")
+                    m=MODULES[idx]
+                    st.caption(m[0] + (" · CANVAS SUBMISSION REQUIRED" if m[3] else " · OPTIONAL EXPLORATION"))
+                    st.subheader(m[1])
+                    st.write(m[2])
+                    st.button("Open module →", key=f"open{idx}", on_click=go,args=(labels[idx+1],),width="stretch",type="primary" if m[3] else "secondary")
 else:
-    idx = labels.index(page)
-    st.caption(f"HOME / MODULE {idx:02d} OF 06")
-    st.progress(idx/6, text="Module position (not completion)")
-    MODULES[idx-1][2]()
+    idx=labels.index(page)
+    m=MODULES[idx-1]
+    st.caption(f"ISM 312 / {m[0]} / " + ("CANVAS SUBMISSION REQUIRED" if m[3] else "OPTIONAL EXPLORATION"))
+    top=st.columns(3)
+    top[0].button("← Previous",key="top_prev",on_click=go,args=(labels[idx-1],),width="stretch")
+    top[1].button("Home",key="top_home",on_click=go,args=("Home",),width="stretch")
+    top[2].button("Next →",key="top_next",on_click=go,args=(labels[min(idx+1,len(MODULES))],),disabled=idx==len(MODULES),width="stretch")
+    if m[3]:
+        st.info("Required activity: submit your interaction evidence (Excel report or screenshot) to the corresponding Canvas assignment. Nothing is graded or submitted here.")
+    else:
+        st.caption("Optional exploration — no Canvas submission required.")
+    m[4]()
+    if m[3]:
+        submission_evidence()
     st.divider()
-    cols = st.columns(3)
-    cols[0].button("← Previous", on_click=go,args=(labels[idx-1],),width="stretch")
-    cols[1].button("Home", on_click=go,args=("Home",),width="stretch")
-    cols[2].button("Next →", on_click=go,args=(labels[min(idx+1,6)],),disabled=idx==6,width="stretch")
+    cols=st.columns(3)
+    cols[0].button("← Previous",key="bottom_prev",on_click=go,args=(labels[idx-1],),width="stretch")
+    cols[1].button("Home",key="bottom_home",on_click=go,args=("Home",),width="stretch")
+    cols[2].button("Next →",key="bottom_next",on_click=go,args=(labels[min(idx+1,len(MODULES))],),disabled=idx==len(MODULES),width="stretch")
+
 with st.sidebar.expander("Session token usage"):
     usage = st.session_state.get("usage", [])
     if usage:
