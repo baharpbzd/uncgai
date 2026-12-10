@@ -1,4 +1,1252 @@
-st.session_state.custom_messages = []
+from openai import OpenAI
+import streamlit as st
+import pandas as pd
+import datetime
+from io import BytesIO
+import numpy as np
+from PIL import Image
+import random
+import hmac
+import hashlib
+from sklearn.cluster import KMeans
+from sklearn.tree import DecisionTreeClassifier
+import matplotlib.pyplot as plt
+import PyPDF2
+
+
+# =========================================================
+# PAGE CONFIGURATION
+# =========================================================
+
+st.set_page_config(
+    page_title="Generative AI Learning Lab",
+    page_icon="🎓",
+    initial_sidebar_state="expanded",
+    layout="wide"
+)
+
+
+# =========================================================
+# SESSION STATE
+# =========================================================
+
+if "theme" not in st.session_state:
+    st.session_state.theme = "Light"
+
+if "interactions" not in st.session_state:
+    st.session_state.interactions = []
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+
+# =========================================================
+# SHARED CONFIGURATION
+st.markdown("""<style>
+.block-container {max-width: 1100px; padding-top: 2rem;}
+[data-testid="stSidebar"] {border-right: 1px solid #d9e0e8;}
+</style>""", unsafe_allow_html=True)
+
+def instructor_key():
+    return st.secrets.get("OPENAI_API_KEY", "")
+
+# Shared classroom gate; not individual authentication.
+if not st.session_state.get("authorized"):
+    st.title("Generative AI Learning Lab")
+    code = st.text_input("Class access code", type="password")
+    if st.button("Enter learning lab", type="primary"):
+        expected = str(st.secrets.get("CLASS_ACCESS_CODE", ""))
+        if expected and hmac.compare_digest(code, expected):
+            st.session_state.authorized = True
+            st.rerun()
+        else:
+            st.error("Invalid access code or instructor setup incomplete.")
+    st.stop()
+
+# CONSTANTS
+# =========================================================
+
+MAX_TEXT_LENGTH = 3000
+
+
+# =========================================================
+# HELPER FUNCTIONS
+# =========================================================
+
+def truncate_text(text, max_words=MAX_TEXT_LENGTH):
+
+    words = text.split()
+
+    if len(words) > max_words:
+        return (
+            " ".join(words[:max_words])
+            + "...\n\n[Text truncated due to length]"
+        )
+
+    return text
+
+
+def save_interaction(student_name, prompt, response):
+
+    timestamp = datetime.datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+    st.session_state.interactions.append(
+        {
+            "Timestamp": timestamp,
+            "Student Name": student_name,
+            "Module": st.session_state.nav,
+            "Prompt": prompt,
+            "AI Response": response
+        }
+    )
+
+
+def generate_excel():
+
+    df = pd.DataFrame([r for r in st.session_state.interactions if r["Module"] == st.session_state.nav])
+
+    output = BytesIO()
+
+    with pd.ExcelWriter(
+        output,
+        engine="xlsxwriter", engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}}
+    ) as writer:
+
+        df.to_excel(
+            writer,
+            index=False,
+            sheet_name="Interactions"
+        )
+
+    return output.getvalue()
+
+
+def extract_text_from_pdf(uploaded_pdf):
+
+    try:
+
+        pdf_reader = PyPDF2.PdfReader(uploaded_pdf)
+
+        text = "\n".join(
+            [
+                page.extract_text()
+                for page in pdf_reader.pages
+                if page.extract_text()
+            ]
+        )
+
+        if text.strip():
+            return text
+
+        return "No readable text found in PDF."
+
+    except Exception as e:
+
+        return f"Error extracting text from PDF: {str(e)}"
+
+
+# =========================================================
+# OPENAI API FUNCTION
+# =========================================================
+
+def fetch_ai_response(
+    api_key,
+    prompt,
+    model="gpt-6-luna",
+    max_tokens=1000,
+    system_prompt=None,
+    temperature=None
+):
+
+    if not api_key:
+        raise ValueError("No OpenAI API key was provided.")
+
+    if st.session_state.get("api_calls", 0) >= 40:
+        raise ValueError("Session request limit reached.")
+    client = OpenAI(api_key=api_key, max_retries=0, timeout=60)
+
+    if system_prompt:
+
+        full_input = [
+            {
+                "role": "system",
+                "content": system_prompt
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ]
+
+    else:
+
+        full_input = prompt
+
+    request_args = {
+        "model": model,
+        "input": full_input,
+        "max_output_tokens": max_tokens,
+        "reasoning": {"effort": "none"},
+        "store": False
+    }
+
+    # Temperature is optional so other pages keep their existing behavior.
+    # The Fine-Tuning activity supplies it explicitly for the classroom experiment.
+    if temperature is not None:
+        request_args["temperature"] = temperature
+
+    if len(str(full_input).encode("utf-8")) > 32000:
+        raise ValueError("Input exceeds classroom size limit.")
+    st.session_state.api_calls = st.session_state.get("api_calls", 0) + 1
+    with st.spinner("Generating AI response..."):
+        response = client.responses.create(**request_args)
+    usage = response.usage
+    if usage:
+        rates = {"gpt-6-luna": (0.1, 0.5), "gpt-6.1-terra": (1, 5)}
+        a, b = rates[model]
+        st.session_state.setdefault("usage", []).append({"Module": st.session_state.nav, "Model": model, "Input tokens": usage.input_tokens, "Output tokens": usage.output_tokens, "Estimated USD": (a*usage.input_tokens+b*usage.output_tokens)/1e6})
+
+    if not response.output_text:
+        raise ValueError(
+            "The model returned an empty response."
+        )
+
+    return response.output_text.strip()
+
+
+# =========================================================
+# FRIENDLY API ERROR HANDLER
+# =========================================================
+
+def display_api_error(error):
+
+    error_text = str(error).lower()
+
+    if "limit reached" in error_text or "size limit" in error_text:
+        st.warning(str(error))
+    elif "api key" in error_text or "authentication" in error_text:
+
+        st.error(
+            "The OpenAI API key appears to be invalid. "
+            "Please verify your API key and try again."
+        )
+
+    elif "quota" in error_text or "billing" in error_text:
+
+        st.error(
+            "The OpenAI API account does not appear to have "
+            "available API credits. Please check billing and usage "
+            "for your OpenAI API account."
+        )
+
+    elif "rate limit" in error_text:
+
+        st.error(
+            "The OpenAI API rate limit was reached. "
+            "Please wait briefly and try again."
+        )
+
+    elif "model" in error_text:
+
+        st.error(
+            "The selected OpenAI model is unavailable for this "
+            "API account. Please select another model."
+        )
+
+    else:
+
+        st.error(
+            "The OpenAI request could not be completed. "
+            "Please verify your API key, billing status, "
+            "and Internet connection."
+        )
+
+
+
+
+# =========================================================
+# PROMPT ENGINEERING PAGE
+# =========================================================
+
+def prompt_engineering_assignment_page():
+
+    st.title(
+        "Prompt Engineering Assignment: Warranty Analysis"
+    )
+
+    st.write(
+        "Use generative AI to evaluate whether a customer's issue "
+        "may qualify under a warranty."
+    )
+
+    api_key = instructor_key()
+
+    student_name = st.text_input(
+        "Enter your name:",
+        key="warranty_student_name"
+    )
+
+    st.subheader(
+        "Upload the Warranty Document"
+    )
+
+    uploaded_file = st.file_uploader(
+        "Upload a PDF file",
+        type=["pdf"],
+        key="warranty_upload"
+    )
+
+    truncated_text = ""
+
+    if uploaded_file:
+
+        extracted_text = extract_text_from_pdf(
+            uploaded_file
+        )
+
+        truncated_text = truncate_text(
+            extracted_text
+        )
+
+        st.subheader(
+            "Extracted Warranty Text"
+        )
+
+        st.text_area(
+            "Text from the document:",
+            truncated_text,
+            height=200
+        )
+
+    st.subheader(
+        "Write an Effective Prompt"
+    )
+
+    prompt = st.text_area(
+        "Describe the customer's issue:",
+        key="warranty_prompt"
+    )
+
+    if st.button(
+        "Generate AI Response",
+        key="warranty_generate"
+    ):
+
+        if (
+            api_key
+            and student_name
+            and prompt
+            and uploaded_file
+        ):
+
+            full_prompt = f"""
+You are a warranty specialist assisting a customer.
+
+Below is the warranty document:
+
+{truncated_text}
+
+The customer has the following issue:
+
+{prompt}
+
+Based only on the warranty information provided above,
+determine whether this issue appears to qualify for a claim.
+
+Explain your reasoning clearly.
+"""
+
+            try:
+
+                response = fetch_ai_response(
+                    api_key=api_key,
+                    prompt=full_prompt,
+                    model="gpt-6-luna",
+                    max_tokens=1000
+                )
+
+                st.subheader(
+                    "AI Warranty Evaluation"
+                )
+
+
+                save_interaction(
+                    student_name,
+                    prompt,
+                    response
+                )
+
+                st.success(
+                    "Your interaction has been saved."
+                )
+
+            except Exception as e:
+
+                display_api_error(e)
+
+        else:
+
+            st.error(
+                "Please provide your name, "
+                "warranty document, and prompt."
+            )
+
+    if any(r["Module"] == st.session_state.nav for r in st.session_state.interactions):
+        st.markdown("**Latest AI response**")
+        st.markdown([r for r in st.session_state.interactions if r["Module"] == st.session_state.nav][-1]["AI Response"])
+
+        st.download_button(
+            label="Download Interactions as Excel",
+            data=generate_excel(),
+            file_name=(
+                f"{student_name}_interactions.xlsx"
+                if student_name
+                else "interactions.xlsx"
+            ),
+            mime=(
+                "application/"
+                "vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        )
+
+
+# =========================================================
+# ETHICS PAGE
+# =========================================================
+
+def ethics_in_ai_page():
+
+    st.title("Ethics in AI")
+
+    st.write(
+        "This page covers ethical considerations "
+        "when building and using AI systems."
+    )
+
+    st.subheader(
+        "Watch the Ethics in AI Video"
+    )
+
+    st.video(
+        "https://youtu.be/muLPOvIEtaw?"
+        "si=VkX-Vma888dwDkDA"
+    )
+
+    st.subheader(
+        "Key Ethical Topics"
+    )
+
+    st.markdown(
+        """
+- **Bias in AI:** How algorithms can perpetuate societal biases.
+- **Transparency:** Understanding and communicating how AI systems make decisions.
+- **Privacy:** Protecting users and sensitive information.
+- **Accountability:** Determining responsibility for AI-assisted decisions.
+"""
+    )
+
+
+# =========================================================
+# SELF-SUPERVISED LEARNING PAGE
+# =========================================================
+
+def self_supervised_learning_page():
+
+    st.title(
+        "Introduction to Self-Supervised Learning"
+    )
+
+    st.write(
+        """
+Self-supervised learning allows models to learn useful
+representations from data without manually supplied labels.
+
+In this exercise, you will mask part of an image and use
+a classical OpenCV reconstruction technique (not a trained self-supervised model) to regenerate the
+missing area.
+"""
+    )
+
+    st.subheader(
+        "Step 1: Upload an Image"
+    )
+
+    uploaded_file = st.file_uploader(
+        "Upload an Image",
+        type=["jpg", "png", "jpeg"],
+        key="ssl_image"
+    )
+
+    if uploaded_file is not None:
+
+        original_image = Image.open(
+            uploaded_file
+        ).convert("RGB")
+
+        st.image(
+            original_image,
+            caption="Original Image",
+            width="stretch"
+        )
+
+        st.subheader(
+            "Step 2: Adjust Mask Size"
+        )
+
+        mask_size = st.slider(
+            "Select Mask Size "
+            "(percentage of image):",
+            10,
+            50,
+            30
+        )
+
+        def mask_image(
+            image,
+            mask_percentage
+        ):
+
+            image_array = np.array(image)
+
+            height, width, _ = (
+                image_array.shape
+            )
+
+            mask = np.zeros(
+                (height, width),
+                dtype=np.uint8
+            )
+
+            mask_height = int(
+                (mask_percentage / 100)**0.5
+                * height
+            )
+
+            mask_width = int(
+                (mask_percentage / 100)**0.5
+                * width
+            )
+
+            rng = random.Random(42)
+            start_x = rng.randint(
+                0,
+                width - mask_width
+            )
+
+            start_y = rng.randint(
+                0,
+                height - mask_height
+            )
+
+            mask[
+                start_y:start_y + mask_height,
+                start_x:start_x + mask_width
+            ] = 255
+
+            masked_image = (
+                image_array.copy()
+            )
+
+            masked_image[
+                start_y:start_y + mask_height,
+                start_x:start_x + mask_width,
+                :
+            ] = 0
+
+            return (
+                Image.fromarray(masked_image),
+                mask
+            )
+
+        masked_image, mask = mask_image(
+            original_image,
+            mask_size
+        )
+
+        st.image(
+            masked_image,
+            caption=(
+                f"Masked Image "
+                f"({mask_size}% masked)"
+            ),
+            width="stretch"
+        )
+
+        st.subheader(
+            "Step 3: Regenerate the Masked Area"
+        )
+
+        if st.button(
+            "Regenerate Masked Area"
+        ):
+
+            try:
+
+                import cv2
+
+                original_np = np.array(
+                    masked_image
+                )
+
+                inpainted_image = cv2.inpaint(
+                    original_np,
+                    mask,
+                    inpaintRadius=3,
+                    flags=cv2.INPAINT_TELEA
+                )
+
+                st.image(
+                    Image.fromarray(
+                        inpainted_image
+                    ),
+                    caption="Regenerated Image",
+                    width="stretch"
+                )
+
+            except Exception as e:
+
+                st.error(
+                    "There was an error "
+                    "regenerating the image."
+                )
+
+                st.code(str(e))
+
+        st.subheader(
+            "Reflection Questions"
+        )
+
+        st.markdown(
+            """
+1. How does the regenerated image compare with the original?
+2. How does mask size affect reconstruction quality?
+3. What limitations do you observe in this reconstruction method?
+"""
+        )
+
+
+# =========================================================
+# SUPERVISED / UNSUPERVISED PAGE
+# =========================================================
+
+def supervised_unsupervised_page():
+
+    st.title(
+        "Supervised and Unsupervised Learning"
+    )
+
+    st.write(
+        """
+This page introduces supervised and unsupervised
+machine learning using simple business examples.
+"""
+    )
+
+    st.header(
+        "Supervised Learning"
+    )
+
+    st.write(
+        "Supervised learning predicts outcomes "
+        "using labeled examples."
+    )
+
+    st.subheader(
+        "Example: Predicting Loan Approval"
+    )
+
+    income = st.slider(
+        "Income ($):",
+        2000,
+        20000,
+        8000,
+        100
+    )
+
+    credit_score = st.slider(
+        "Credit Score:",
+        300,
+        850,
+        650,
+        10
+    )
+
+    rng = np.random.default_rng(42)
+    X = np.column_stack([rng.integers(2000, 20001, 500), rng.integers(300, 851, 500)])
+    y = ((X[:, 0] > 5000) & (X[:, 1] > 600)).astype(int)
+    clf = DecisionTreeClassifier(max_depth=3, random_state=42).fit(X, y)
+    approval = "Approved" if clf.predict([[income, credit_score]])[0] else "Rejected"
+    st.caption("Toy classifier trained on synthetic labels derived from a rule; not suitable for real lending decisions.")
+
+    st.write(
+        f"Loan Status: **{approval}**"
+    )
+
+    st.header(
+        "Unsupervised Learning"
+    )
+
+    st.write(
+        "Unsupervised learning identifies "
+        "patterns in unlabeled data."
+    )
+
+    st.subheader(
+        "Example: Product Clustering"
+    )
+
+    if "product_data" not in st.session_state:
+
+        st.session_state.product_data = (
+            pd.DataFrame(
+                {
+                    "Price": np.concatenate(
+                        [
+                            np.random.randint(
+                                10,
+                                100,
+                                30
+                            ),
+                            np.random.randint(
+                                100,
+                                300,
+                                40
+                            ),
+                            np.random.randint(
+                                300,
+                                500,
+                                30
+                            )
+                        ]
+                    ),
+
+                    "Rating": np.concatenate(
+                        [
+                            np.random.uniform(
+                                1,
+                                2.5,
+                                30
+                            ),
+                            np.random.uniform(
+                                2.5,
+                                4,
+                                40
+                            ),
+                            np.random.uniform(
+                                4,
+                                5,
+                                30
+                            )
+                        ]
+                    ).round(1),
+
+                    "Cluster": np.concatenate(
+                        [
+                            np.full(30, 1),
+                            np.full(40, 2),
+                            np.full(30, 3)
+                        ]
+                    )
+                }
+            )
+        )
+
+    product_data = (
+        st.session_state.product_data
+    )
+
+    from sklearn.preprocessing import StandardScaler
+    product_data = product_data.copy()
+    product_data["Cluster"] = KMeans(n_clusters=3, random_state=42, n_init=10).fit_predict(StandardScaler().fit_transform(product_data[["Price", "Rating"]])) + 1
+    selected_cluster = st.selectbox(
+        "Select a Cluster to Highlight:",
+        product_data[
+            "Cluster"
+        ].unique()
+    )
+
+    fig, ax = plt.subplots(
+        figsize=(8, 6)
+    )
+
+    for cluster in product_data[
+        "Cluster"
+    ].unique():
+
+        cluster_points = (
+            product_data[
+                product_data[
+                    "Cluster"
+                ] == cluster
+            ]
+        )
+
+        alpha = (
+            1.0
+            if cluster == selected_cluster
+            else 0.3
+        )
+
+        ax.scatter(
+            cluster_points["Price"],
+            cluster_points["Rating"],
+            label=f"Cluster {cluster}",
+            alpha=alpha
+        )
+
+    ax.set_xlabel("Price ($)")
+    ax.set_ylabel("Rating (1-5)")
+    ax.legend()
+
+    st.pyplot(fig)
+
+    plt.close(fig)
+
+    st.header(
+        "Reflection Questions"
+    )
+
+    st.markdown(
+        """
+1. What factors might influence the loan approval decision?
+2. What insights can you gain from the product clusters?
+"""
+    )
+
+    st.text_area(
+        "Your Reflections:"
+    )
+
+
+# =========================================================
+# FINE-TUNING PAGE
+# =========================================================
+
+def fine_tuning_page():
+
+    st.title("LLM Customization: Fine-Tuning Simulation")
+
+    st.info(
+        "This activity simulates the idea of adapting "
+        "a language model using examples. It does not "
+        "perform actual model fine-tuning."
+    )
+
+    st.subheader(
+        "Scenario: Restaurant Review Chatbot"
+    )
+
+    st.write(
+        """
+Imagine that you are customizing an AI assistant
+to respond to restaurant reviews.
+
+Select examples and observe how the examples influence
+the model's response.
+"""
+    )
+
+    examples = [
+
+        {
+            "review":
+                "The pasta was amazing!",
+
+            "response":
+                "Thank you! We're thrilled "
+                "you enjoyed it."
+        },
+
+        {
+            "review":
+                "The service was slow.",
+
+            "response":
+                "We apologize for the delay "
+                "and will work to improve."
+        },
+
+        {
+            "review":
+                "Do you have vegan options?",
+
+            "response":
+                "Yes, we offer several vegan "
+                "dishes. Let me assist you!"
+        },
+
+        {
+            "review":
+                "The ambiance was perfect.",
+
+            "response":
+                "Thank you! We're glad you "
+                "liked the atmosphere."
+        },
+
+        {
+            "review":
+                "The food was overpriced.",
+
+            "response":
+                "We appreciate your feedback "
+                "and will review our pricing."
+        },
+
+        {
+            "review":
+                "Can you recommend a "
+                "gluten-free dessert?",
+
+            "response":
+                "Certainly! We have a delicious "
+                "gluten-free chocolate cake."
+        },
+
+        {
+            "review":
+                "The delivery was late.",
+
+            "response":
+                "We sincerely apologize for "
+                "the delay."
+        },
+
+        {
+            "review":
+                "The waiter was very rude.",
+
+            "response":
+                "We are sorry to hear about "
+                "your experience."
+        },
+
+        {
+            "review":
+                "I loved the ambiance, "
+                "but the food was cold.",
+
+            "response":
+                "Thank you for the feedback. "
+                "We will work on serving "
+                "food at the proper temperature."
+        },
+
+        {
+            "review":
+                "The vegetarian options "
+                "are limited.",
+
+            "response":
+                "We appreciate your input "
+                "and will consider expanding "
+                "our vegetarian options."
+        }
+    ]
+
+    st.subheader(
+        "Step 1: Select Training Examples"
+    )
+
+    selected_examples = []
+
+    for i, example in enumerate(
+        examples
+    ):
+
+        if st.checkbox(
+            (
+                f"Include Example {i + 1}: "
+                f"'{example['review']}'"
+            ),
+            value=True,
+            key=f"example_{i}"
+        ):
+
+            selected_examples.append(
+                example
+            )
+
+    st.subheader(
+        "Step 2: Adjust Generation Settings"
+    )
+
+    temperature = st.slider(
+        "Temperature",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.5,
+        step=0.1,
+        key="finetune_temperature",
+        help=(
+            "Lower values make responses more focused and consistent; "
+            "higher values allow more variation."
+        )
+    )
+
+    max_tokens = st.slider(
+        "Maximum Response Length (tokens)",
+        min_value=50,
+        max_value=100,
+        value=50,
+        step=10,
+        key="finetune_max_tokens"
+    )
+
+    st.caption(
+        "For the assignment, compare Temperature 0.5 / 50 tokens "
+        "with Temperature 1.0 / 100 tokens."
+    )
+
+    st.subheader(
+        "Step 3: Test the Chatbot"
+    )
+
+    api_key = instructor_key()
+
+    student_name = st.text_input(
+        "Enter your name:",
+        key="finetune_student"
+    )
+
+    test_review = st.text_input(
+        "Enter a sample review:",
+        key="finetune_review"
+    )
+
+    if st.button(
+        "Generate Response",
+        key="finetune_generate"
+    ):
+
+        if (
+            selected_examples
+            and test_review
+            and api_key
+            and student_name
+        ):
+
+            prompt = (
+                "You are a restaurant customer-service "
+                "assistant.\n\n"
+                "Use the following examples as guidance "
+                "for your response style:\n\n"
+            )
+
+            for example in (
+                selected_examples
+            ):
+
+                prompt += (
+                    f"Review: "
+                    f"{example['review']}\n"
+                    f"Response: "
+                    f"{example['response']}\n\n"
+                )
+
+            prompt += (
+                "Now respond to the following "
+                "customer review:\n\n"
+                f"Review: {test_review}\n"
+                "Response:"
+            )
+
+            try:
+
+                response = fetch_ai_response(
+                    api_key=api_key,
+                    prompt=prompt,
+                    model="gpt-6-luna",
+                    max_tokens=max_tokens,
+                    temperature=temperature
+                )
+
+                st.success(
+                    "Chatbot Response"
+                )
+
+
+                save_interaction(
+                    student_name,
+                    test_review,
+                    response
+                )
+
+            except Exception as e:
+
+                display_api_error(e)
+
+        else:
+
+            st.error(
+                "Please select examples, "
+                "enter a review, provide your "
+                "and enter your name."
+            )
+
+    if any(r["Module"] == st.session_state.nav for r in st.session_state.interactions):
+        st.markdown("**Latest AI response**")
+        st.markdown([r for r in st.session_state.interactions if r["Module"] == st.session_state.nav][-1]["AI Response"])
+
+        st.subheader(
+            "Step 4: Download Your Interactions"
+        )
+
+        st.download_button(
+            label="Download Interactions",
+            data=generate_excel(),
+            file_name=(
+                f"{student_name}_interactions.xlsx"
+                if student_name
+                else "interactions.xlsx"
+            ),
+            mime=(
+                "application/"
+                "vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            )
+        )
+
+    st.subheader(
+        "Reflection Questions"
+    )
+
+    st.markdown(
+        """
+1. How did the selected examples influence the chatbot's response?
+2. What happened when you added or removed different types of examples?
+3. What are the limitations of using only a small number of examples?
+4. How is this simulation different from actual model fine-tuning?
+"""
+    )
+
+
+# =========================================================
+# CUSTOM GPT PAGE
+# =========================================================
+
+def custom_gpt_page():
+
+    st.title(
+        "Build Your Own AI Assistant"
+    )
+
+    gpt_name = st.text_input(
+        "Give your GPT a name:",
+        "CyberTutor"
+    )
+
+    api_key = instructor_key()
+
+    persona = st.text_area(
+        "Persona Instructions",
+        (
+            "You are an AI tutor "
+            "specializing in cybersecurity."
+        )
+    )
+
+    model = st.radio(
+        "Choose Model:",
+        [
+            "gpt-6-luna",
+            "gpt-6.1-terra"
+        ],
+        index=0
+    )
+
+    max_tokens = st.slider(
+        "Max Output Tokens",
+        100,
+        2000,
+        500
+    )
+
+    uploaded_file = (
+        st.file_uploader(
+            "Upload a Knowledge Base (TXT)",
+            type=["txt"],
+            key="custom_kb"
+        )
+    )
+
+    kb_content = ""
+
+    if uploaded_file is not None:
+
+        kb_content = (
+            uploaded_file
+            .read()
+            .decode(
+                "utf-8",
+                errors="ignore"
+            )
+        )
+
+    kb_content = kb_content[:8000]
+    system_prompt = (
+        persona
+        + "\n\n"
+        + (
+            "Use the following knowledge base "
+            "when relevant:\n"
+            + kb_content
+            if kb_content
+            else ""
+        )
+    )
+
+    st.subheader(
+        f"You are chatting with {gpt_name}"
+    )
+
+    if (
+        "custom_messages"
+        not in st.session_state
+    ):
+
+        st.session_state.custom_messages = []
+
+    for msg in (
+        st.session_state.custom_messages
+    ):
+
+        st.chat_message(
+            msg["role"]
+        ).write(
+            msg["content"]
+        )
+
+    user_input = st.text_area(
+        "Ask me anything:",
+        key="custom_user_input",
+        placeholder="Type your message here..."
+    )
+
+    col1, col2 = st.columns(
+        [1, 1]
+    )
+
+    with col1:
+
+        send_button = st.button(
+            "Send",
+            key="custom_send"
+        )
+
+    with col2:
+
+        clear_button = st.button(
+            "Clear Conversation",
+            key="custom_clear"
+        )
+
+    if clear_button:
+
+        st.session_state.custom_messages = []
 
         st.rerun()
 
