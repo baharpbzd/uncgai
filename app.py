@@ -43,16 +43,12 @@ if "messages" not in st.session_state:
 # =========================================================
 # SHARED CONFIGURATION
 st.markdown("""<style>
-.block-container {
-    max-width: 1100px;
-    padding-top: 5rem;
-    padding-bottom: 3rem;
-}
+.block-container {max-width: 1100px; padding-top: 5rem; padding-bottom: 3rem;}
 [data-testid="stSidebar"] {border-right: 1px solid #d9e0e8;}
 </style>""", unsafe_allow_html=True)
 
 def instructor_key():
-    return st.secrets.get("OPENAI_API_KEY", "")
+    return str(st.secrets.get("OPENAI_API_KEY", "")).strip()
 
 # Shared classroom gate; not individual authentication.
 if not st.session_state.get("authorized"):
@@ -225,49 +221,27 @@ def fetch_ai_response(
 # =========================================================
 
 def display_api_error(error):
-
-    error_text = str(error).lower()
-
-    if "limit reached" in error_text or "size limit" in error_text:
+    status = getattr(error, "status_code", None)
+    code = getattr(error, "code", None)
+    if isinstance(error, ValueError) and str(error) in ("Session request limit reached.", "No OpenAI API key was provided."):
         st.warning(str(error))
-    elif "api key" in error_text or "authentication" in error_text:
-
-        st.error(
-            "The OpenAI API key appears to be invalid. "
-            "Please verify your API key and try again."
-        )
-
-    elif "quota" in error_text or "billing" in error_text:
-
-        st.error(
-            "The OpenAI API account does not appear to have "
-            "available API credits. Please check billing and usage "
-            "for your OpenAI API account."
-        )
-
-    elif "rate limit" in error_text:
-
-        st.error(
-            "The OpenAI API rate limit was reached. "
-            "Please wait briefly and try again."
-        )
-
-    elif "model" in error_text:
-
-        st.error(
-            "The selected OpenAI model is unavailable for this "
-            "API account. Please select another model."
-        )
-
-    else:
-
-        st.error(
-            "The OpenAI request could not be completed. "
-            "Please verify your API key, billing status, "
-            "and Internet connection."
-        )
-
-
+        return
+    messages = {
+        400: "The API rejected the request parameters.",
+        401: "OpenAI rejected the API credentials.",
+        403: "The API project or key lacks the required permissions.",
+        404: "The requested model or resource is unavailable.",
+        429: "API quota or rate limit reached.",
+        500: "OpenAI encountered a server error.",
+        503: "OpenAI is temporarily unavailable.",
+    }
+    st.error(messages.get(status, "The AI request could not be completed."))
+    with st.expander("Safe diagnostic details", expanded=True):
+        st.write("HTTP status:", status if isinstance(status, int) else "Unavailable")
+        st.write("Exception type:", type(error).__name__)
+        known_codes = {"invalid_api_key", "insufficient_quota", "model_not_found", "rate_limit_exceeded", "unsupported_parameter", "invalid_request_error", "missing_scope", "invalid_value", "unsupported_value", "context_length_exceeded", "permission_denied"}
+        st.write("API error code:", code if isinstance(code, str) and code in known_codes else "Unavailable or unrecognized")
+        st.write("API key configured:", "Yes" if instructor_key() else "No")
 
 
 # =========================================================
